@@ -632,6 +632,8 @@ LOCAL char  server_pathname[COMPONENT_STRING_SIZE];
 LOCAL char* server_subdir;
 LOCAL char  local_pathname[COMPONENT_STRING_SIZE];
 LOCAL char* local_subdir;
+/* Last subdir value requested, so it can be re-applied after a remount */
+LOCAL char  current_subdir[COMPONENT_STRING_SIZE];
 
 #define STATUS_INACTIVE         0
 #define STATUS_ACTIVE_OK        1
@@ -706,6 +708,7 @@ LOCAL void txnvMonitor(struct event_handler_args eha);
 LOCAL void txcdMonitor(struct event_handler_args eha);
 LOCAL int saveDataTask(void *parm);
 LOCAL void remount_file_system(char* filesystem);
+LOCAL void apply_file_subdir(const char* subdir);
 
 
 
@@ -2063,6 +2066,7 @@ LOCAL int initSaveDataTask()
 	server_subdir= server_pathname;
 	strncpy(local_pathname, "/data/", COMPONENT_STRING_SIZE);
 	local_subdir= &local_pathname[strlen(local_pathname)];
+	current_subdir[0]= '\0';
 
 	rf= req_open_file(req_file, req_macros);
 	if (!rf) {
@@ -3577,6 +3581,7 @@ LOCAL void remount_file_system(char* filesystem)
 {
 	char  msg[MAX_STRING_SIZE];
 	char *path = local_pathname;
+	char  saved_subdir[COMPONENT_STRING_SIZE];
 #ifdef vxWorks
 	char  hostname[40];
 	char *cout;
@@ -3591,11 +3596,12 @@ LOCAL void remount_file_system(char* filesystem)
 	file_system_state= FS_NOT_MOUNTED;
 	save_status= STATUS_ACTIVE_FS_ERROR;
 
-	/* reset subdirectory to "" */
-	if (*local_subdir!='\0') {
-		*local_subdir='\0';
-		if (file_subdir_chid) ca_array_put(DBR_STRING, 1, file_subdir_chid, local_subdir);
-	}
+	/* preserve the current subdir so it can be re-applied after the remount */
+	strncpy(saved_subdir, current_subdir, COMPONENT_STRING_SIZE - 1);
+	saved_subdir[COMPONENT_STRING_SIZE - 1]= '\0';
+
+	/* reset the applied subdir; it is re-applied below once the mount succeeds */
+	*local_subdir='\0';
 	server_pathname[0]='\0';
 	server_subdir= server_pathname;
 
@@ -3652,86 +3658,134 @@ LOCAL void remount_file_system(char* filesystem)
 		}
 	}
 
-	if (full_pathname_chid) {
-		ca_array_put(DBR_CHAR, strlen(server_pathname)+1,
-			full_pathname_chid, server_pathname);
-	}
-	sendUserMessage(msg);
-	ca_array_put(DBR_SHORT, 1, save_status_chid, &save_status);
-}
-
-LOCAL void proc_file_subdir(STRING_MSG* pmsg)
-{
-	char msg[MAX_STRING_SIZE];
-	char* cin;
-	char* server;
-	char* local;
-	epicsTimeStamp now;
-	char *path = local_pathname;
-#ifdef vxWorks
-	int fd;
-#endif
-
-	if (file_system_state==FS_MOUNTED) {
-
-		cin= pmsg->string;
-
-		/* the new directory should be different from the previous one */
-		if (strcmp(cin, local_subdir)==0) return;
-		/* assume failure until we prove that we can create a file. */
-		save_status= STATUS_ACTIVE_FS_ERROR;
-
-		server= server_subdir;
-		local= local_subdir;
-
-		*server= *local= '\0';
-
-		while ((*cin!='\0') && (*cin=='/')) cin++;
-		
-		while (*cin!='\0') {
-			while ((*cin!='\0') && (*cin!='/')) {
-				*server= *local= *cin;
-				if (*cin==' ') *server=*local= '_';
-				server++;
-				local++;
-				cin++;
-			}
-			/* NULL terminate file_subdirectory */
-			*server= *local= '\0';
-			/* skip all trailling '/' */
-			while ((*cin!='\0') && (*cin=='/')) cin++;
-			/* create directory */
-#ifdef vxWorks
-			path = local_pathname;
-			fd = open (local_pathname, O_RDWR | O_CREAT,
-				FSTAT_DIR | DEFAULT_DIR_PERM | 0775);
-			if (fd!=ERROR) close(fd);
-#else
-			path = server_pathname;
-			mkdir(server_pathname,0775);
-#endif
-			/* append '/' */
-			*(server++)= *(local++)= '/';
-			*(server)= *(local)= '\0';
-		}
-
-		if (fileStatus(path)!=OK) {
-			strncpy(msg, "Invalid directory !!!", MAX_STRING_SIZE);
-			*server_subdir=*local_subdir= '\0';
-		} else if (checkRWpermission(path)!=OK) {
-			strncpy(msg, "RW permission denied !!!", MAX_STRING_SIZE);
-			*server_subdir=*local_subdir= '\0';
-		} else {
-			strncpy(msg, "saveData OK", MAX_STRING_SIZE);
-			save_status= STATUS_ACTIVE_OK;
-		}
-
+	/*
+	 * Re-apply the previously requested subdir. The remount reset the applied
+	 * subdir, and the saveData_subDir monitor will not fire again when its
+	 * value is unchanged (e.g. restored by autosave), so re-apply it here.
+	 * apply_file_subdir rebuilds server_pathname and writes
+	 * saveData_fullPathName (including the subdir) and the status PV, so the
+	 * writes below are skipped in that case.
+	 */
+	if (file_system_state==FS_MOUNTED && saved_subdir[0]!='\0') {
+		apply_file_subdir(saved_subdir);
+	} else {
+		/*
+		 * No subdir to restore (or mount failed): clear the saveData_subDir
+		 * PV so it does not show a stale directory, and report the
+		 * file-system-only path and status.
+		 */
+		if (file_subdir_chid) ca_array_put(DBR_STRING, 1, file_subdir_chid, local_subdir);
+		current_subdir[0]= '\0';
 		if (full_pathname_chid) {
 			ca_array_put(DBR_CHAR, strlen(server_pathname)+1,
 				full_pathname_chid, server_pathname);
 		}
 		sendUserMessage(msg);
-		if (save_status_chid) ca_array_put(DBR_SHORT, 1, save_status_chid, &save_status);
+		ca_array_put(DBR_SHORT, 1, save_status_chid, &save_status);
+	}
+}
+
+/*
+ * Append subdir to the mounted file system, create the directories, and write
+ * the resulting full path to saveData_fullPathName. The caller must ensure the
+ * file system is mounted. Always updates the full-path PV so it stays in sync
+ * with server_pathname, even when the subdir value is unchanged.
+ */
+LOCAL void apply_file_subdir(const char* subdir)
+{
+	char msg[MAX_STRING_SIZE];
+	const char* cin;
+	char* server;
+	char* local;
+	char *path = local_pathname;
+#ifdef vxWorks
+	int fd;
+#endif
+
+	/* assume failure until we prove that we can create a file. */
+	save_status= STATUS_ACTIVE_FS_ERROR;
+
+	/* remember the requested subdir so it can be re-applied after a remount */
+	strncpy(current_subdir, subdir, COMPONENT_STRING_SIZE - 1);
+	current_subdir[COMPONENT_STRING_SIZE - 1]= '\0';
+
+	cin= subdir;
+
+	server= server_subdir;
+	local= local_subdir;
+
+	*server= *local= '\0';
+
+	while ((*cin!='\0') && (*cin=='/')) cin++;
+
+	while (*cin!='\0') {
+		while ((*cin!='\0') && (*cin!='/')) {
+			*server= *local= *cin;
+			if (*cin==' ') *server=*local= '_';
+			server++;
+			local++;
+			cin++;
+		}
+		/* NULL terminate file_subdirectory */
+		*server= *local= '\0';
+		/* skip all trailling '/' */
+		while ((*cin!='\0') && (*cin=='/')) cin++;
+		/* create directory */
+#ifdef vxWorks
+		path = local_pathname;
+		fd = open (local_pathname, O_RDWR | O_CREAT,
+			FSTAT_DIR | DEFAULT_DIR_PERM | 0775);
+		if (fd!=ERROR) close(fd);
+#else
+		path = server_pathname;
+		mkdir(server_pathname,0775);
+#endif
+		/* append '/' */
+		*(server++)= *(local++)= '/';
+		*(server)= *(local)= '\0';
+	}
+
+	if (fileStatus(path)!=OK) {
+		strncpy(msg, "Invalid directory !!!", MAX_STRING_SIZE);
+		*server_subdir=*local_subdir= '\0';
+	} else if (checkRWpermission(path)!=OK) {
+		strncpy(msg, "RW permission denied !!!", MAX_STRING_SIZE);
+		*server_subdir=*local_subdir= '\0';
+	} else {
+		strncpy(msg, "saveData OK", MAX_STRING_SIZE);
+		save_status= STATUS_ACTIVE_OK;
+	}
+
+	if (full_pathname_chid) {
+		ca_array_put(DBR_CHAR, strlen(server_pathname)+1,
+			full_pathname_chid, server_pathname);
+	}
+	sendUserMessage(msg);
+	if (save_status_chid) ca_array_put(DBR_SHORT, 1, save_status_chid, &save_status);
+}
+
+LOCAL void proc_file_subdir(STRING_MSG* pmsg)
+{
+	epicsTimeStamp now;
+
+	if (file_system_state==FS_MOUNTED) {
+
+		/*
+		 * If the requested subdir matches what is already applied, the
+		 * directory work is unnecessary, but still refresh the full-path PV
+		 * so it reflects fileSystem+subDir (e.g. after a remount wrote the
+		 * file-system-only path).
+		 */
+		if (strcmp(pmsg->string, local_subdir)==0) {
+			strncpy(current_subdir, pmsg->string, COMPONENT_STRING_SIZE - 1);
+			current_subdir[COMPONENT_STRING_SIZE - 1]= '\0';
+			if (full_pathname_chid) {
+				ca_array_put(DBR_CHAR, strlen(server_pathname)+1,
+					full_pathname_chid, server_pathname);
+			}
+		} else {
+			apply_file_subdir(pmsg->string);
+		}
 	}
 	epicsTimeGetCurrent(&now);
 	DebugMsg2(2, "MSG_FILE_SUBDIR(%s)= %f\n", pmsg->string, 
