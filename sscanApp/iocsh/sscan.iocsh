@@ -41,7 +41,7 @@ dbLoadRecords("$(SSCAN)/sscanApp/Db/standardScans.db","P=$(PREFIX),MAXPTS1=$(MAX
 #- in saveData.req will *always* write data files.  There is no programmable
 #- disable for this software.
 dbLoadRecords("$(SSCAN)/sscanApp/Db/saveData.db","P=$(PREFIX)")
-doAfterIocInit("saveData_Init('$(REQ_FILE=saveData.req)', 'P=$(PREFIX)')")
+afterIocRunning("saveData_Init('$(REQ_FILE=saveData.req)', 'P=$(PREFIX)')")
 
 dbLoadRecords("$(SSCAN)/sscanApp/Db/scanProgress.db","P=$(PREFIX)scanProgress:")
-doAfterIocInit("seq &scanProgress, 'S=$(PREFIX), P=$(PREFIX)scanProgress:'")
+afterIocRunning("seq &scanProgress, 'S=$(PREFIX), P=$(PREFIX)scanProgress:'")
