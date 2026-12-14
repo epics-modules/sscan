@@ -15,11 +15,17 @@ nav_order: 2
 
 ## Next release
 
-* Positioner limit checking now treats a positioner's limits as disabled only when its
-  low and high ranges (P*n*LR and P*n*HR) are equal, instead of when either range is 0.
-  This fixes two cases that were previously misdetected: a positioner with a legitimate
-  limit of 0 on one side, and a motor scanned in user coordinates whose software limits
-  are disabled (fixes #29).
+* Positioner limits are now treated as disabled only when the low and high ranges
+  (P*n*LR and P*n*HR) are equal, rather than when either is 0 (fixes #29)
+* Fixed off-by-one NPTS calculation that could drop the last point of a linear scan
+* Positioner, detector, and pause-resume delays (PDLY, DDLY, RDLY) are no longer quantized
+  to the clock tick except on vxWorks, so sub-quantum delays now take effect
+* saveData now re-applies the requested subdirectory after a file system remount (fixes #47)
+* Fixed path truncation in checkRWpermission() from a hard-coded tmpfile buffer size
+* saveData startup now uses an event for the task handshake, avoiding a potential deadlock
+* Use NINT instead of round to avoid undefined-symbol build errors on vxWorks
+* Removed a K&R-style declaration in writeXDR that broke C23 compilation
+* Switched to cfg-based automatic build dependencies
 
 ## Release 2-12 - May 6, 2026
 
