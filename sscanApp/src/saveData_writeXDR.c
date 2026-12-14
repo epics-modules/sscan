@@ -201,6 +201,7 @@
 #include <cadef.h>
 /* not in 3.15.0.1 #include <tsDefs.h> */
 #include <epicsMutex.h>
+#include <epicsEvent.h>
 #include <epicsMessageQueue.h>
 #include <epicsThread.h>
 #include <dbDefs.h>         /* for PVNAME_STRINGSZ */
@@ -706,7 +707,7 @@ LOCAL void rxnvMonitor(struct event_handler_args eha);
 LOCAL void dxnvMonitor(struct event_handler_args eha);
 LOCAL void txnvMonitor(struct event_handler_args eha);
 LOCAL void txcdMonitor(struct event_handler_args eha);
-LOCAL int saveDataTask(void *parm);
+LOCAL void saveDataTask(void *parm);
 LOCAL void remount_file_system(char* filesystem);
 LOCAL void apply_file_subdir(const char* subdir);
 
@@ -799,27 +800,36 @@ LOCAL void sendUserMessage(char* msg) {
 void saveData_Init(char* fname, char* macros)
 {
 	if (msg_queue==NULL) {
+		epicsEventId ready = epicsEventCreate(epicsEventEmpty);
+
+		if (ready == NULL) {
+			printf("saveData: Unable to create startup event\n");
+			return;
+		}
         strncpy(req_file, fname, 39);
         strncpy(req_macros, macros, 39);
 
 		msg_queue = epicsMessageQueueCreate(MAX_MSG, MAX_SIZE);
 		if (msg_queue==NULL) {
 			Debug0(1, "Unable to create message queue\n");
+			epicsEventDestroy(ready);
 			return;
 		}
 		printf("saveData: message queue created\n");
 
 		threadId = epicsThreadCreate("saveDataTask", PRIORITY,
 			epicsThreadGetStackSize(epicsThreadStackBig),
-			(EPICSTHREADFUNC)saveDataTask, (void *)epicsThreadGetIdSelf());
+			saveDataTask, ready);
 
 		if (threadId==NULL) {
 			Debug0(1, "Unable to create saveDataTask\n");
 			epicsMessageQueueDestroy(msg_queue);
+			msg_queue = NULL;
+			epicsEventDestroy(ready);
 			return;
-		} else {
-			epicsThreadSuspendSelf();
 		}
+		epicsEventWait(ready);
+		epicsEventDestroy(ready);
 	}
     else {
         printf("saveData already initialized\n");
@@ -3815,9 +3825,9 @@ LOCAL void proc_realTime1D(INTEGER_MSG* pmsg)
 /*----------------------------------------------------------------------*/
 /* The task in charge of updating and saving scans                      */
 /*                                                                      */
-LOCAL int saveDataTask(void *parm)
+LOCAL void saveDataTask(void *parm)
 {
-	epicsThreadId Mommy = (epicsThreadId)parm; 
+	epicsEventId ready = (epicsEventId)parm;
 	char*    pmsg;
 	int*     ptype;
 
@@ -3829,22 +3839,22 @@ LOCAL int saveDataTask(void *parm)
 
 	if (initSaveDataTask()==-1) {
 		printf("saveData: Unable to configure saveDataTask\n");
-		if (epicsThreadIsSuspended(Mommy)) epicsThreadResume(Mommy);
 		ca_context_destroy();
-		return -1;
+		epicsEventSignal(ready);
+		return;
 	}
 
 	pmsg= (char*) malloc(MAX_SIZE);
 	ptype= (int*)pmsg;
 	if (!pmsg) {
 		printf("saveData: Not enough memory to allocate message buffer\n");
-		if (epicsThreadIsSuspended(Mommy)) epicsThreadResume(Mommy);
 		ca_context_destroy();
-		return -1;
+		epicsEventSignal(ready);
+		return;
 	}
 
 	Debug0(1, "saveDataTask waiting for messages\n");
-	if (epicsThreadIsSuspended(Mommy)) epicsThreadResume(Mommy);
+	epicsEventSignal(ready);
 
 	while (1) {
 		/* waiting for messages */
@@ -3934,7 +3944,6 @@ LOCAL int saveDataTask(void *parm)
 			Debug1(2, "Unknown message: #%d", *ptype);
 		}
 	}
-	return 0;
 }
 
 
