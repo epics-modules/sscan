@@ -13,7 +13,7 @@ nav_order: 2
 - TOC
 {:toc}
 
-## Next release
+## Release 2-13 - December 14, 2026
 
 * Positioner limits are now treated as disabled only when the low and high ranges
   (P*n*LR and P*n*HR) are equal, rather than when either is 0 (fixes #29)
