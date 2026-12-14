@@ -13,6 +13,14 @@ nav_order: 2
 - TOC
 {:toc}
 
+## Next release
+
+* Positioner limit checking now treats a positioner's limits as disabled only when its
+  low and high ranges (P*n*LR and P*n*HR) are equal, instead of when either range is 0.
+  This fixes two cases that were previously misdetected: a positioner with a legitimate
+  limit of 0 on one side, and a motor scanned in user coordinates whose software limits
+  are disabled (fixes #29).
+
 ## Release 2-12 - May 6, 2026
 
 * Fix CPT field not posting reliably during scans
